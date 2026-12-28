@@ -8,6 +8,10 @@ from bpy.app.translations import contexts as i18n_contexts
 from rna_prop_ui import PropertyPanel
 from bpy_extras.node_utils import find_node_input
 
+#FOX
+from bpy.types import Menu, Operator, Panel, PropertyGroup, UIList
+from bpy.props import CollectionProperty, IntProperty, StringProperty
+
 from bl_ui.space_properties import PropertiesAnimationMixin
 
 
@@ -438,8 +442,79 @@ class MATERIAL_PT_animation(MaterialButtonsPanel, Panel, PropertiesAnimationMixi
             col.label(text="Shader Node Tree")
             self.draw_action_and_slot_selector(context, col, node_tree)
 
+#FOX Pannel
+class TextureLayerItem(PropertyGroup):
+    name: StringProperty(name="Name", default="Layer")
+
+
+class MATERIAL_UL_texture_layers(UIList):
+    def draw_item(self, _context, layout, _data, item, _icon, _active_data, _active_propname, _index):
+        layout.prop(item, "name", text="", emboss=False)
+
+
+class MATERIAL_OT_texture_layer_add(Operator):
+    bl_idname = "material.texture_layer_add"
+    bl_label = "Add Texture Layer"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        mat = context.material
+        layer = mat.texture_layers.add()
+        layer.name = f"Layer {len(mat.texture_layers)}"
+        mat.active_texture_layer_index = len(mat.texture_layers) - 1
+        return {'FINISHED'}
+
+
+class MATERIAL_OT_texture_layer_remove(Operator):
+    bl_idname = "material.texture_layer_remove"
+    bl_label = "Remove Texture Layer"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        mat = context.material
+        idx = mat.active_texture_layer_index
+        if 0 <= idx < len(mat.texture_layers):
+            mat.texture_layers.remove(idx)
+            mat.active_texture_layer_index = max(0, idx - 1)
+        return {'FINISHED'}
+
+    
+class MATERIAL_PT_texture_layers(MaterialButtonsPanel, Panel):
+    bl_label = "Texture Layers"
+    bl_context = "material"
+    bl_options = {'DEFAULT_CLOSED'}  # remove this line if you want it open by default
+    COMPAT_ENGINES = {
+        'BLENDER_RENDER',
+        'BLENDER_EEVEE',
+        'BLENDER_WORKBENCH',
+    }
+
+    def draw(self, context):
+        layout = self.layout
+        mat = context.material
+
+        row = layout.row()
+        row.template_list(
+            "MATERIAL_UL_texture_layers", "",
+            mat, "texture_layers",
+            mat, "active_texture_layer_index",
+            rows=4,
+        )
+
+        col = row.column(align=True)
+        col.operator("material.texture_layer_add", icon='ADD', text="")
+        col.operator("material.texture_layer_remove", icon='REMOVE', text="")
+
+#FOX Pannel ends
 
 classes = (
+    #FOX register
+    TextureLayerItem,
+    MATERIAL_UL_texture_layers,
+    MATERIAL_OT_texture_layer_add,
+    MATERIAL_OT_texture_layer_remove,
+    MATERIAL_PT_texture_layers,
+    #FOX ends register
     MATERIAL_MT_context_menu,
     MATERIAL_UL_matslots,
     MATERIAL_PT_preview,
@@ -458,6 +533,14 @@ classes = (
     MATERIAL_PT_custom_props,
 )
 
+def register_props():
+    bpy.types.Material.texture_layers = CollectionProperty(type=TextureLayerItem)
+    bpy.types.Material.active_texture_layer_index = IntProperty(default=0)
+
+
+def unregister_props():
+    del bpy.types.Material.active_texture_layer_index
+    del bpy.types.Material.texture_layers
 
 if __name__ == "__main__":  # only for live edit.
     from bpy.utils import register_class

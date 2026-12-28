@@ -184,7 +184,7 @@ def register():
 def unregister():
     from bpy.utils import unregister_class
 
-    properties_material.unregister()
+    properties_material.unregister_props()
     properties_paint_common.unregister()
 
     for mod in reversed(_modules_loaded):

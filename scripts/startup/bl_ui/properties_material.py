@@ -10,7 +10,7 @@ from bpy_extras.node_utils import find_node_input
 
 #FOX
 from bpy.types import Menu, Operator, Panel, PropertyGroup, UIList
-from bpy.props import CollectionProperty, IntProperty, StringProperty
+from bpy.props import CollectionProperty, IntProperty, StringProperty, BoolProperty, FloatProperty, EnumProperty, FloatVectorProperty
 
 from bl_ui.space_properties import PropertiesAnimationMixin
 
@@ -445,11 +445,100 @@ class MATERIAL_PT_animation(MaterialButtonsPanel, Panel, PropertiesAnimationMixi
 #FOX Pannel
 class TextureLayerItem(PropertyGroup):
     name: StringProperty(name="Name", default="Layer")
+    visible: BoolProperty(name="Visible", default=True)
+    isExpanded: BoolProperty(name="IsExpanded", default=True)
+    layer_id: IntProperty(default=0)
+    parent_id: IntProperty(default=-1)
+    opacity: FloatProperty(name="Opacity", default=1.0, min=0.0, max=1.0, subtype='FACTOR')
+    layer_type: EnumProperty(
+        name="Layer Type",
+        items=[
+            ('FILL', " Fill", ""),
+            ('PAINT', "Paint", ""),
+            ('MASK', "Mask", ""),
+            ('GROUP', "Group", ""),
+        ],
+        default='FILL',
+    )
+    blend_mode: EnumProperty(
+        name="Blend Mode",
+        items=[
+            ('MIX', "Mix", ""),
+            ('MULTIPLY', "Multiply", ""),
+            ('ADD', "Add", ""),
+            ('SCREEN', "Screen", ""),
+        ],
+        default='MIX',
+    )
+    base_color: FloatVectorProperty(
+        name="Base Color",
+        subtype='COLOR',
+        size=4,
+        default=(0.8, 0.8, 0.8, 1.0),
+        min=0.0,
+        max=1.0,
+    )
 
+
+def get_layer_depth(layers, item):
+    by_id = {layer.layer_id: layer for layer in layers}
+    depth = 0
+    visited = {item.layer_id}
+    pid = item.parent_id
+    while pid != -1 and pid in by_id and pid not in visited:
+        visited.add(pid)
+        depth += 1
+        pid = by_id[pid].parent_id
+    return depth
 
 class MATERIAL_UL_texture_layers(UIList):
-    def draw_item(self, _context, layout, _data, item, _icon, _active_data, _active_propname, _index):
-        layout.prop(item, "name", text="", emboss=False)
+    def draw_item(self, _context, layout, data, item, _icon, _active_data, _active_propname, _index):
+        
+        depth = get_layer_depth(data.texture_layers, item)
+
+        row = layout.row(align=True)
+        row.prop(item, "visible", text="", icon=('HIDE_OFF' if item.visible else 'HIDE_ON'), emboss=False)
+        if depth > 0:
+            pad = row.row(align=True)
+            pad.ui_units_x = depth * 0.8
+            pad.label(text="")
+        if item.layer_type == "GROUP":
+            tri = 'TRIA_DOWN' if item.isExpanded else 'TRIA_RIGHT'
+            row.prop(item, "expanded", text="", icon=tri, emboss=False)
+            row.label(text="", icon='FILE_FOLDER')
+        else:
+            row.label(text="", icon='IMAGE_DATA')
+
+        row = layout.row(align=True)
+        icon = 'HIDE_OFF' if item.visible else 'HIDE_ON'
+        row.prop(item, "visible", text="", icon=icon, emboss=False)
+
+
+        col = row.column(align=True)
+        col.prop(item, "name", text="", emboss=False)
+        sub = col.row(align=True)
+        sub.scale_y = 0.85
+        sub.prop(item, "blend_mode", text="")
+        sub.prop(item, "opacity", text="")
+        row.prop(item, "layer_type", text="")
+
+def filter_items(self, _context, data, propname):
+    items = getattr(data, propname)
+    by_id = {it.layer_id: it for it in items}
+    flt_flags = []
+    for it in items:
+        hidden = False
+        pid = it.parent_id
+        while pid != -1 and pid in by_id:
+            parent = by_id[pid]
+            if not parent.expanded:
+                hidden = True
+                break
+            pid = parent.parent_id
+        # 0 hides the row; self.bitflag_filter_item shows it
+        flt_flags.append(0 if hidden else self.bitflag_filter_item)
+    return flt_flags, []
+        
 
 
 class MATERIAL_OT_texture_layer_add(Operator):

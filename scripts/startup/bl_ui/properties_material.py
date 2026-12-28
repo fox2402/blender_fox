@@ -493,7 +493,7 @@ def get_layer_depth(layers, item):
 
 class MATERIAL_UL_texture_layers(UIList):
     def draw_item(self, _context, layout, data, item, _icon, _active_data, _active_propname, _index):
-        
+
         depth = get_layer_depth(data.texture_layers, item)
 
         row = layout.row(align=True)
@@ -540,6 +540,33 @@ def filter_items(self, _context, data, propname):
     return flt_flags, []
         
 
+class MATERIAL_OT_texture_layer_move(Operator):
+    bl_idname = "material.texture_layer_move"
+    bl_label = "Move Texture Layer"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    direction: EnumProperty(
+        items=[
+            ('UP', "Up", "Move layer up"),
+            ('DOWN', "Down", "Move layer down"),
+        ]
+    )
+
+    def execute(self, context):
+        mat = context.material
+        layers = mat.texture_layers
+        idx = mat.active_texture_layer_index
+
+        if self.direction == 'UP' and idx > 0:
+            new_idx = idx - 1
+        elif self.direction == 'DOWN' and idx < len(layers) - 1:
+            new_idx = idx + 1
+        else:
+            return {'CANCELLED'}
+
+        layers.move(idx, new_idx)
+        mat.active_texture_layer_index = new_idx
+        return {'FINISHED'}
 
 class MATERIAL_OT_texture_layer_add(Operator):
     bl_idname = "material.texture_layer_add"
@@ -594,12 +621,25 @@ class MATERIAL_PT_texture_layers(MaterialButtonsPanel, Panel):
         col.operator("material.texture_layer_add", icon='ADD', text="")
         col.operator("material.texture_layer_remove", icon='REMOVE', text="")
 
+        if len(mat.texture_layers) > 1:
+            idx = mat.active_texture_layer_index
+            col.separator()
+
+            up = col.row(align=True)
+            up.enabled = idx > 0
+            up.operator("material.texture_layer_move", icon='TRIA_UP', text="").direction = 'UP'
+
+            down = col.row(align=True)
+            down.enabled = idx < len(mat.texture_layers) - 1
+            down.operator("material.texture_layer_move", icon='TRIA_DOWN', text="").direction = 'DOWN'
+
 #FOX Pannel ends
 
 classes = (
     #FOX register
     TextureLayerItem,
     MATERIAL_UL_texture_layers,
+    MATERIAL_OT_texture_layer_move,
     MATERIAL_OT_texture_layer_add,
     MATERIAL_OT_texture_layer_remove,
     MATERIAL_PT_texture_layers,

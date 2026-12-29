@@ -9,8 +9,8 @@ from rna_prop_ui import PropertyPanel
 from bpy_extras.node_utils import find_node_input
 
 #FOX
-from bpy.types import Menu, Operator, Panel, PropertyGroup, UIList
-from bpy.props import CollectionProperty, IntProperty, StringProperty, BoolProperty, FloatProperty, EnumProperty, FloatVectorProperty
+from bpy.types import Operator
+from bpy.props import EnumProperty
 
 from bl_ui.space_properties import PropertiesAnimationMixin
 
@@ -442,44 +442,7 @@ class MATERIAL_PT_animation(MaterialButtonsPanel, Panel, PropertiesAnimationMixi
             col.label(text="Shader Node Tree")
             self.draw_action_and_slot_selector(context, col, node_tree)
 
-#FOX Pannel
-class TextureLayerItem(PropertyGroup):
-    name: StringProperty(name="Name", default="Layer")
-    visible: BoolProperty(name="Visible", default=True)
-    isExpanded: BoolProperty(name="IsExpanded", default=True)
-    layer_id: IntProperty(default=0)
-    parent_id: IntProperty(default=-1)
-    opacity: FloatProperty(name="Opacity", default=1.0, min=0.0, max=1.0, subtype='FACTOR')
-    layer_type: EnumProperty(
-        name="Layer Type",
-        items=[
-            ('FILL', " Fill", ""),
-            ('PAINT', "Paint", ""),
-            ('MASK', "Mask", ""),
-            ('GROUP', "Group", ""),
-        ],
-        default='FILL',
-    )
-    blend_mode: EnumProperty(
-        name="Blend Mode",
-        items=[
-            ('MIX', "Mix", ""),
-            ('MULTIPLY', "Multiply", ""),
-            ('ADD', "Add", ""),
-            ('SCREEN', "Screen", ""),
-        ],
-        default='MIX',
-    )
-    base_color: FloatVectorProperty(
-        name="Base Color",
-        subtype='COLOR',
-        size=4,
-        default=(0.8, 0.8, 0.8, 1.0),
-        min=0.0,
-        max=1.0,
-    )
-
-
+# FOX Texture Layers UI (backed by Material.layer_stack C++ DNA/BKE/RNA)
 def get_layer_depth(layers, item):
     by_id = {layer.layer_id: layer for layer in layers}
     depth = 0
@@ -491,54 +454,54 @@ def get_layer_depth(layers, item):
         pid = by_id[pid].parent_id
     return depth
 
+
 class MATERIAL_UL_texture_layers(UIList):
     def draw_item(self, _context, layout, data, item, _icon, _active_data, _active_propname, _index):
-
-        depth = get_layer_depth(data.texture_layers, item)
+        depth = get_layer_depth(data.layers, item)
 
         row = layout.row(align=True)
         row.prop(item, "visible", text="", icon=('HIDE_OFF' if item.visible else 'HIDE_ON'), emboss=False)
+
         if depth > 0:
             pad = row.row(align=True)
             pad.ui_units_x = depth * 0.8
             pad.label(text="")
-        if item.layer_type == "GROUP":
-            tri = 'TRIA_DOWN' if item.isExpanded else 'TRIA_RIGHT'
+
+        if item.layer_type == 'GROUP':
+            tri = 'TRIA_DOWN' if item.expanded else 'TRIA_RIGHT'
             row.prop(item, "expanded", text="", icon=tri, emboss=False)
             row.label(text="", icon='FILE_FOLDER')
+        elif item.layer_type == 'PAINT':
+            row.label(text="", icon='BRUSH_DATA')
         else:
-            row.label(text="", icon='IMAGE_DATA')
-
-        row = layout.row(align=True)
-        icon = 'HIDE_OFF' if item.visible else 'HIDE_ON'
-        row.prop(item, "visible", text="", icon=icon, emboss=False)
-
+            row.label(text="", icon='COLOR')
 
         col = row.column(align=True)
         col.prop(item, "name", text="", emboss=False)
         sub = col.row(align=True)
         sub.scale_y = 0.85
         sub.prop(item, "blend_mode", text="")
-        sub.prop(item, "opacity", text="")
-        row.prop(item, "layer_type", text="")
+        sub.prop(item, "opacity", text="", slider=True)
 
-def filter_items(self, _context, data, propname):
-    items = getattr(data, propname)
-    by_id = {it.layer_id: it for it in items}
-    flt_flags = []
-    for it in items:
-        hidden = False
-        pid = it.parent_id
-        while pid != -1 and pid in by_id:
-            parent = by_id[pid]
-            if not parent.expanded:
-                hidden = True
-                break
-            pid = parent.parent_id
-        # 0 hides the row; self.bitflag_filter_item shows it
-        flt_flags.append(0 if hidden else self.bitflag_filter_item)
-    return flt_flags, []
-        
+        if item.use_mask:
+            row.label(text="", icon='MOD_MASK')
+
+    def filter_items(self, _context, data, propname):
+        items = getattr(data, propname)
+        by_id = {it.layer_id: it for it in items}
+        flt_flags = []
+        for it in items:
+            hidden = False
+            pid = it.parent_id
+            while pid != -1 and pid in by_id:
+                parent = by_id[pid]
+                if not parent.expanded:
+                    hidden = True
+                    break
+                pid = parent.parent_id
+            flt_flags.append(0 if hidden else self.bitflag_filter_item)
+        return flt_flags, []
+
 
 class MATERIAL_OT_texture_layer_move(Operator):
     bl_idname = "material.texture_layer_move"
@@ -554,8 +517,12 @@ class MATERIAL_OT_texture_layer_move(Operator):
 
     def execute(self, context):
         mat = context.material
-        layers = mat.texture_layers
-        idx = mat.active_texture_layer_index
+        stack = mat.layer_stack if mat else None
+        if not stack:
+            return {'CANCELLED'}
+
+        layers = stack.layers
+        idx = stack.active_layer_index
 
         if self.direction == 'UP' and idx > 0:
             new_idx = idx - 1
@@ -565,19 +532,30 @@ class MATERIAL_OT_texture_layer_move(Operator):
             return {'CANCELLED'}
 
         layers.move(idx, new_idx)
-        mat.active_texture_layer_index = new_idx
         return {'FINISHED'}
+
 
 class MATERIAL_OT_texture_layer_add(Operator):
     bl_idname = "material.texture_layer_add"
     bl_label = "Add Texture Layer"
     bl_options = {'REGISTER', 'UNDO'}
 
+    layer_type: EnumProperty(
+        name="Type",
+        items=[
+            ('FILL', "Fill", "Constant or procedural fill layer"),
+            ('PAINT', "Paint", "Paintable image layer"),
+            ('GROUP', "Group", "Folder containing child layers"),
+        ],
+        default='FILL',
+    )
+
     def execute(self, context):
         mat = context.material
-        layer = mat.texture_layers.add()
-        layer.name = f"Layer {len(mat.texture_layers)}"
-        mat.active_texture_layer_index = len(mat.texture_layers) - 1
+        if not mat:
+            return {'CANCELLED'}
+        stack = mat.ensure_layer_stack()
+        stack.layers.add(type=self.layer_type)
         return {'FINISHED'}
 
 
@@ -588,17 +566,20 @@ class MATERIAL_OT_texture_layer_remove(Operator):
 
     def execute(self, context):
         mat = context.material
-        idx = mat.active_texture_layer_index
-        if 0 <= idx < len(mat.texture_layers):
-            mat.texture_layers.remove(idx)
-            mat.active_texture_layer_index = max(0, idx - 1)
-        return {'FINISHED'}
+        stack = mat.layer_stack if mat else None
+        if not stack:
+            return {'CANCELLED'}
+        idx = stack.active_layer_index
+        if 0 <= idx < len(stack.layers):
+            stack.layers.remove(idx)
+            return {'FINISHED'}
+        return {'CANCELLED'}
 
-    
+
 class MATERIAL_PT_texture_layers(MaterialButtonsPanel, Panel):
     bl_label = "Texture Layers"
     bl_context = "material"
-    bl_options = {'DEFAULT_CLOSED'}  # remove this line if you want it open by default
+    bl_options = {'DEFAULT_CLOSED'}
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
@@ -608,12 +589,17 @@ class MATERIAL_PT_texture_layers(MaterialButtonsPanel, Panel):
     def draw(self, context):
         layout = self.layout
         mat = context.material
+        stack = mat.layer_stack
+
+        if stack is None:
+            layout.operator("material.texture_layer_add", text="Add Texture Layer", icon='ADD')
+            return
 
         row = layout.row()
         row.template_list(
             "MATERIAL_UL_texture_layers", "",
-            mat, "texture_layers",
-            mat, "active_texture_layer_index",
+            stack, "layers",
+            stack, "active_layer_index",
             rows=4,
         )
 
@@ -621,8 +607,8 @@ class MATERIAL_PT_texture_layers(MaterialButtonsPanel, Panel):
         col.operator("material.texture_layer_add", icon='ADD', text="")
         col.operator("material.texture_layer_remove", icon='REMOVE', text="")
 
-        if len(mat.texture_layers) > 1:
-            idx = mat.active_texture_layer_index
+        if len(stack.layers) > 1:
+            idx = stack.active_layer_index
             col.separator()
 
             up = col.row(align=True)
@@ -630,20 +616,65 @@ class MATERIAL_PT_texture_layers(MaterialButtonsPanel, Panel):
             up.operator("material.texture_layer_move", icon='TRIA_UP', text="").direction = 'UP'
 
             down = col.row(align=True)
-            down.enabled = idx < len(mat.texture_layers) - 1
+            down.enabled = idx < len(stack.layers) - 1
             down.operator("material.texture_layer_move", icon='TRIA_DOWN', text="").direction = 'DOWN'
 
-#FOX Pannel ends
+        idx = stack.active_layer_index
+        if 0 <= idx < len(stack.layers):
+            layer = stack.layers[idx]
+            layout.separator()
+            layout.use_property_split = True
+            layout.use_property_decorate = False
+
+            col = layout.column()
+            col.prop(layer, "layer_type")
+            col.prop(layer, "blend_mode")
+            col.prop(layer, "opacity", slider=True)
+
+            if layer.layer_type != 'GROUP':
+                layout.separator()
+                row = layout.row(align=True)
+                row.prop(layer, "use_base_color", text="")
+                sub = row.row(align=True)
+                sub.active = layer.use_base_color
+                sub.prop(layer, "base_color")
+
+                row = layout.row(align=True)
+                row.prop(layer, "use_roughness", text="")
+                sub = row.row(align=True)
+                sub.active = layer.use_roughness
+                sub.prop(layer, "roughness", slider=True)
+
+                row = layout.row(align=True)
+                row.prop(layer, "use_metallic", text="")
+                sub = row.row(align=True)
+                sub.active = layer.use_metallic
+                sub.prop(layer, "metallic", slider=True)
+
+                row = layout.row(align=True)
+                row.prop(layer, "use_height", text="")
+                sub = row.row(align=True)
+                sub.active = layer.use_height
+                sub.prop(layer, "height", slider=True)
+
+            layout.separator()
+            col = layout.column()
+            col.prop(layer, "use_mask")
+            if layer.use_mask:
+                col.prop(layer, "mask_invert")
+                col.template_ID(layer, "mask_image", new="image.new", open="image.open")
+
+
+# FOX Texture Layers UI ends
 
 classes = (
-    #FOX register
-    TextureLayerItem,
+    # FOX register
     MATERIAL_UL_texture_layers,
     MATERIAL_OT_texture_layer_move,
     MATERIAL_OT_texture_layer_add,
     MATERIAL_OT_texture_layer_remove,
     MATERIAL_PT_texture_layers,
-    #FOX ends register
+    # FOX ends register
     MATERIAL_MT_context_menu,
     MATERIAL_UL_matslots,
     MATERIAL_PT_preview,
@@ -661,15 +692,6 @@ classes = (
     MATERIAL_PT_animation,
     MATERIAL_PT_custom_props,
 )
-
-def register_props():
-    bpy.types.Material.texture_layers = CollectionProperty(type=TextureLayerItem)
-    bpy.types.Material.active_texture_layer_index = IntProperty(default=0)
-
-
-def unregister_props():
-    del bpy.types.Material.active_texture_layer_index
-    del bpy.types.Material.texture_layers
 
 if __name__ == "__main__":  # only for live edit.
     from bpy.utils import register_class

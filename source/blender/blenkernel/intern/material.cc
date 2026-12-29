@@ -60,6 +60,7 @@
 #include "BKE_lib_query.hh"
 #include "BKE_main.hh"
 #include "BKE_material.hh"
+#include "BKE_material_layers.hh"
 #include "BKE_mesh.hh"
 #include "BKE_node.hh"
 #include "BKE_node_legacy_types.hh"
@@ -155,6 +156,9 @@ static void material_copy_data(Main *bmain,
     }
   }
 
+  material_dst->layer_stack = BKE_material_layer_stack_copy(material_src->layer_stack,
+                                                            is_localized);
+
   material_dst->gpumaterial.clear_no_delete();
 
   /* TODO: Duplicate Engine Settings and set runtime to nullptr. */
@@ -184,6 +188,8 @@ static void material_free_data(ID *id)
 
   MEM_SAFE_DELETE(material->gp_style);
 
+  BKE_material_layer_stack_free(&material->layer_stack);
+
   BKE_previewimg_id_free(&material->id);
 
   BKE_icon_id_delete(id_cast<ID *>(material));
@@ -203,6 +209,7 @@ static void material_foreach_id(ID *id, LibraryForeachIDData *data)
     BKE_LIB_FOREACHID_PROCESS_IDSUPER(data, material->gp_style->sima, IDWALK_CB_USER);
     BKE_LIB_FOREACHID_PROCESS_IDSUPER(data, material->gp_style->ima, IDWALK_CB_USER);
   }
+  BKE_material_layer_stack_foreach_id(material->layer_stack, data);
 }
 
 static void material_foreach_working_space_color(ID *id,
@@ -263,6 +270,8 @@ static void material_blend_write(BlendWriter *writer, ID *id, const void *id_add
       writer->write_struct(ma->gp_style->fill_iuser);
     }
   }
+
+  BKE_material_layer_stack_blend_write(writer, ma->layer_stack);
 }
 
 static void material_blend_read_data(BlendDataReader *reader, ID *id)
@@ -293,6 +302,8 @@ static void material_blend_read_data(BlendDataReader *reader, ID *id)
       BKE_image_user_default(ma->gp_style->fill_iuser);
     }
   }
+
+  BKE_material_layer_stack_blend_read_data(reader, &ma->layer_stack);
 }
 
 IDTypeInfo IDType_ID_MA = {

@@ -377,6 +377,63 @@ struct MaterialLineArt {
   char _pad = {};
 };
 
+/** #MaterialLayer::type */
+enum eMaterialLayerType : int {
+  MA_LAYER_TYPE_FILL = 0,
+  MA_LAYER_TYPE_PAINT = 1,
+  MA_LAYER_TYPE_GROUP = 2,
+};
+
+/** #MaterialLayer::flag */
+enum eMaterialLayerFlag : int {
+  MA_LAYER_VISIBLE = (1 << 0),
+  MA_LAYER_EXPANDED = (1 << 1),
+  MA_LAYER_LOCKED = (1 << 2),
+  MA_LAYER_USE_BASE_COLOR = (1 << 3),
+  MA_LAYER_USE_ROUGHNESS = (1 << 4),
+  MA_LAYER_USE_METALLIC = (1 << 5),
+  MA_LAYER_USE_HEIGHT = (1 << 6),
+  MA_LAYER_USE_MASK = (1 << 7),
+  MA_LAYER_MASK_INVERT = (1 << 8),
+};
+ENUM_OPERATORS(eMaterialLayerFlag)
+
+struct MaterialLayer {
+  DNA_DEFINE_CXX_METHODS(MaterialLayer)
+
+  struct MaterialLayer *next = nullptr, *prev = nullptr;
+
+  int layer_id = 0;
+  int parent_id = -1;
+
+  char name[64] = {};
+
+  eMaterialLayerType type = MA_LAYER_TYPE_FILL;
+  eMaterialLayerFlag flag = {};
+  eMaterial_RampBlend blend_mode = MA_RAMP_BLEND;
+  float opacity = 1.0f;
+
+  /* Channel values (v1 fill / default values). */
+  float base_color[4] = {0.8f, 0.8f, 0.8f, 1.0f};
+  float roughness = 0.5f;
+  float metallic = 0.0f;
+  float height = 0.0f;
+  char _pad[4] = {};
+
+  /* Optional per-layer mask image. */
+  struct Image *mask_image = nullptr;
+};
+
+struct MaterialLayerStack {
+  DNA_DEFINE_CXX_METHODS(MaterialLayerStack)
+
+  ListBaseT<MaterialLayer> layers = {nullptr, nullptr};
+  int active_layer_index = 0;
+  int next_layer_id = 1;
+  int resolution = 1024;
+  char _pad[4] = {};
+};
+
 struct Material {
 #ifdef __cplusplus
   DNA_DEFINE_CXX_METHODS(Material)
@@ -465,6 +522,8 @@ struct Material {
 
   /** Grease pencil color. */
   struct MaterialGPencilStyle *gp_style = nullptr;
+  /** Optional Substance-style texture layer stack. */
+  struct MaterialLayerStack *layer_stack = nullptr;
   struct MaterialLineArt lineart;
 };
 

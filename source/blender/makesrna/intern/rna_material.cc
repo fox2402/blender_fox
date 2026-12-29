@@ -174,12 +174,13 @@ static std::optional<std::string> rna_MaterialLineArt_path(const PointerRNA * /*
   return "lineart";
 }
 
-static void rna_MaterialLayer_update(Main * /*bmain*/, Scene * /*scene*/, PointerRNA *ptr)
+static void rna_MaterialLayer_update(Main *bmain, Scene * /*scene*/, PointerRNA *ptr)
 {
   Material *ma = id_cast<Material *>(ptr->owner_id);
+  const bool changed_tree = BKE_material_layer_stack_flatten(bmain, ma);
 
   DEG_id_tag_update(&ma->id, ID_RECALC_SHADING);
-  WM_main_add_notifier(NC_MATERIAL | ND_SHADING, ma);
+  WM_main_add_notifier(NC_MATERIAL | (changed_tree ? ND_SHADING_LINKS : ND_SHADING), ma);
 }
 
 static std::optional<std::string> rna_MaterialLayerStack_path(const PointerRNA * /*ptr*/)
@@ -209,30 +210,43 @@ static MaterialLayerStack *rna_Material_ensure_layer_stack(Material *ma)
   return stack;
 }
 
-static MaterialLayer *rna_MaterialLayerStack_layers_add(ID *self_id, int type, const char *name)
+static void rna_MaterialLayerStack_flatten(ID *self_id, Main *bmain)
+{
+  Material *ma = id_cast<Material *>(self_id);
+  const bool changed_tree = BKE_material_layer_stack_flatten(bmain, ma);
+  DEG_id_tag_update(&ma->id, ID_RECALC_SHADING);
+  WM_main_add_notifier(NC_MATERIAL | (changed_tree ? ND_SHADING_LINKS : ND_SHADING), ma);
+}
+
+static MaterialLayer *rna_MaterialLayerStack_layers_add(
+    ID *self_id, Main *bmain, int type, const char *name)
 {
   Material *ma = id_cast<Material *>(self_id);
   MaterialLayer *layer = BKE_material_layer_add(ma, eMaterialLayerType(type), name);
+  const bool changed_tree = BKE_material_layer_stack_flatten(bmain, ma);
   DEG_id_tag_update(&ma->id, ID_RECALC_SHADING);
-  WM_main_add_notifier(NC_MATERIAL | ND_SHADING, ma);
+  WM_main_add_notifier(NC_MATERIAL | (changed_tree ? ND_SHADING_LINKS : ND_SHADING), ma);
   return layer;
 }
 
-static void rna_MaterialLayerStack_layers_remove(ID *self_id, int index)
+static void rna_MaterialLayerStack_layers_remove(ID *self_id, Main *bmain, int index)
 {
   Material *ma = id_cast<Material *>(self_id);
   if (BKE_material_layer_remove(ma, index)) {
+    const bool changed_tree = BKE_material_layer_stack_flatten(bmain, ma);
     DEG_id_tag_update(&ma->id, ID_RECALC_SHADING);
-    WM_main_add_notifier(NC_MATERIAL | ND_SHADING, ma);
+    WM_main_add_notifier(NC_MATERIAL | (changed_tree ? ND_SHADING_LINKS : ND_SHADING), ma);
   }
 }
 
-static void rna_MaterialLayerStack_layers_move(ID *self_id, int from_index, int to_index)
+static void rna_MaterialLayerStack_layers_move(
+    ID *self_id, Main *bmain, int from_index, int to_index)
 {
   Material *ma = id_cast<Material *>(self_id);
   if (BKE_material_layer_move(ma, from_index, to_index)) {
+    const bool changed_tree = BKE_material_layer_stack_flatten(bmain, ma);
     DEG_id_tag_update(&ma->id, ID_RECALC_SHADING);
-    WM_main_add_notifier(NC_MATERIAL | ND_SHADING, ma);
+    WM_main_add_notifier(NC_MATERIAL | (changed_tree ? ND_SHADING_LINKS : ND_SHADING), ma);
   }
 }
 
@@ -1301,7 +1315,7 @@ static void rna_def_material_layer_stack_layers(BlenderRNA *brna,
       .description("Collection of layers in a material's texture layer stack");
 
   rna::FunctionBuilder func = srna.add_function("add", "rna_MaterialLayerStack_layers_add");
-  func.use_self_id().no_self();
+  func.use_self_id().use_main().no_self();
   func.add_enum("type")
       .items(rna_enum_material_layer_type_items)
       .default_value(MA_LAYER_TYPE_FILL)
@@ -1315,11 +1329,11 @@ static void rna_def_material_layer_stack_layers(BlenderRNA *brna,
       .function_return();
 
   func = srna.add_function("remove", "rna_MaterialLayerStack_layers_remove");
-  func.use_self_id().no_self();
+  func.use_self_id().use_main().no_self();
   func.add_int("index").range(0, INT_MAX).label("Index").required();
 
   func = srna.add_function("move", "rna_MaterialLayerStack_layers_move");
-  func.use_self_id().no_self();
+  func.use_self_id().use_main().no_self();
   func.add_int("from_index").range(0, INT_MAX).label("From Index").required();
   func.add_int("to_index").range(0, INT_MAX).label("To Index").required();
 }
@@ -1350,6 +1364,34 @@ static void rna_def_material_layer_stack(BlenderRNA *brna)
       .label("Resolution")
       .description("Target texture resolution for flattened PBR channels")
       .update(NC_MATERIAL | ND_SHADING, "rna_MaterialLayer_update");
+
+  srna.add_pointer("out_base_color")
+      .sdna("out_base_color")
+      .struct_type("Image")
+      .label("Output Base Color")
+      .description("Flattened Base Color output image");
+
+  srna.add_pointer("out_roughness")
+      .sdna("out_roughness")
+      .struct_type("Image")
+      .label("Output Roughness")
+      .description("Flattened Roughness output image");
+
+  srna.add_pointer("out_metallic")
+      .sdna("out_metallic")
+      .struct_type("Image")
+      .label("Output Metallic")
+      .description("Flattened Metallic output image");
+
+  srna.add_pointer("out_height")
+      .sdna("out_height")
+      .struct_type("Image")
+      .label("Output Height")
+      .description("Flattened Height output image");
+
+  rna::FunctionBuilder func = srna.add_function("flatten", "rna_MaterialLayerStack_flatten");
+  func.use_self_id().use_main().no_self();
+  func.description("Flatten the layer stack into output PBR textures");
 }
 
 void RNA_def_material(BlenderRNA *brna)

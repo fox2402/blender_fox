@@ -16,6 +16,7 @@ namespace blender {
 struct BlendDataReader;
 struct BlendWriter;
 struct LibraryForeachIDData;
+struct Main;
 struct Material;
 struct MaterialLayer;
 struct MaterialLayerStack;
@@ -34,5 +35,13 @@ MaterialLayer *BKE_material_layer_add(Material *ma, eMaterialLayerType type, con
 bool BKE_material_layer_remove(Material *ma, int index);
 bool BKE_material_layer_move(Material *ma, int from_index, int to_index);
 MaterialLayer *BKE_material_layer_find_by_id(MaterialLayerStack *stack, int layer_id);
+
+/**
+ * Flatten the material's layer stack (bottom-to-top, i.e. reverse list order so row 0 is on top)
+ * into its fixed output #Image textures and ensure they are wired into a Principled BSDF.
+ *
+ * \return true if the shader node tree topology was created or relinked.
+ */
+bool BKE_material_layer_stack_flatten(Main *bmain, Material *ma);
 
 }  // namespace blender

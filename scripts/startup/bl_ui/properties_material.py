@@ -595,6 +595,8 @@ class MATERIAL_PT_texture_layers(MaterialButtonsPanel, Panel):
             layout.operator("material.texture_layer_add", text="Add Texture Layer", icon='ADD')
             return
 
+        layout.prop(stack, "resolution")
+
         row = layout.row()
         row.template_list(
             "MATERIAL_UL_texture_layers", "",

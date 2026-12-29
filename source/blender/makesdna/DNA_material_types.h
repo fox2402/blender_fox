@@ -432,6 +432,12 @@ struct MaterialLayerStack {
   int next_layer_id = 1;
   int resolution = 1024;
   char _pad[4] = {};
+
+  /* Flattened PBR output textures wired into Principled BSDF. */
+  struct Image *out_base_color = nullptr;
+  struct Image *out_roughness = nullptr;
+  struct Image *out_metallic = nullptr;
+  struct Image *out_height = nullptr;
 };
 
 struct Material {

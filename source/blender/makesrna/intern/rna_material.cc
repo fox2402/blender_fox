@@ -174,6 +174,13 @@ static std::optional<std::string> rna_MaterialLineArt_path(const PointerRNA * /*
   return "lineart";
 }
 
+static void rna_MaterialLayer_type_set(PointerRNA *ptr, int value)
+{
+  Material *ma = id_cast<Material *>(ptr->owner_id);
+  MaterialLayer *layer = static_cast<MaterialLayer *>(ptr->data);
+  BKE_material_layer_set_type(ma, layer, eMaterialLayerType(value));
+}
+
 static void rna_MaterialLayer_update(Main *bmain, Scene * /*scene*/, PointerRNA *ptr)
 {
   Material *ma = id_cast<Material *>(ptr->owner_id);
@@ -1190,6 +1197,7 @@ static void rna_def_material_layer(BlenderRNA *brna)
       .sdna_bitflag("type")
       .items(rna_enum_material_layer_type_items)
       .default_value(MA_LAYER_TYPE_FILL)
+      .funcs(nullptr, "rna_MaterialLayer_type_set")
       .label("Type")
       .description("Type of texture layer")
       .update(NC_MATERIAL | ND_SHADING, "rna_MaterialLayer_update");

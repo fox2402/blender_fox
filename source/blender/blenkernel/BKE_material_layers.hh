@@ -30,10 +30,23 @@ void BKE_material_layer_stack_blend_write(BlendWriter *writer, MaterialLayerStac
 void BKE_material_layer_stack_blend_read_data(BlendDataReader *reader,
                                               MaterialLayerStack **layer_stack);
 
+/* Drag-and-drop target location relative to another layer. */
+enum class MaterialLayerDropLocation : int {
+  Before = 0, /* Above target (closer to top of stack). */
+  After = 1,  /* Below target (closer to bottom of stack). */
+  Into = 2,   /* Dropped onto target (insert into group, or wrap both in a new group). */
+};
+
 /* Layer operations. */
 MaterialLayer *BKE_material_layer_add(Material *ma, eMaterialLayerType type, const char *name);
 bool BKE_material_layer_remove(Material *ma, int index);
 bool BKE_material_layer_move(Material *ma, int from_index, int to_index);
+bool BKE_material_layer_set_type(Material *ma, MaterialLayer *layer, eMaterialLayerType new_type);
+bool BKE_material_layer_is_descendant_of(MaterialLayerStack *stack, int layer_id, int ancestor_id);
+bool BKE_material_layer_drop(Material *ma,
+                             int drag_layer_id,
+                             int target_layer_id,
+                             MaterialLayerDropLocation location);
 MaterialLayer *BKE_material_layer_find_by_id(MaterialLayerStack *stack, int layer_id);
 
 /**

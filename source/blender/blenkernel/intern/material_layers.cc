@@ -42,6 +42,10 @@
 
 namespace blender {
 
+/* -------------------------------------------------------------------- */
+/** \name Lifecycle & .blend I/O
+ * \{ */
+
 MaterialLayerStack *BKE_material_layer_stack_ensure(Material *ma)
 {
   if (ma->layer_stack == nullptr) {
@@ -119,11 +123,138 @@ void BKE_material_layer_stack_blend_read_data(BlendDataReader *reader,
   }
 }
 
-MaterialLayer *BKE_material_layer_add(Material *ma, eMaterialLayerType type, const char *name)
-{
-  MaterialLayerStack *stack = BKE_material_layer_stack_ensure(ma);
-  MaterialLayer *layer = MEM_new<MaterialLayer>(__func__);
+/** \} */
 
+/* -------------------------------------------------------------------- */
+/** \name Hierarchy & Layer Operations
+ * \{ */
+
+MaterialLayer *BKE_material_layer_find_by_id(MaterialLayerStack *stack, int layer_id)
+{
+  if (stack == nullptr || layer_id < 0) {
+    return nullptr;
+  }
+  for (MaterialLayer &layer : stack->layers) {
+    if (layer.layer_id == layer_id) {
+      return &layer;
+    }
+  }
+  return nullptr;
+}
+
+bool BKE_material_layer_is_descendant_of(MaterialLayerStack *stack, int layer_id, int ancestor_id)
+{
+  if (stack == nullptr || layer_id < 0 || ancestor_id < 0 || layer_id == ancestor_id) {
+    return false;
+  }
+  const MaterialLayer *layer = BKE_material_layer_find_by_id(stack, layer_id);
+  if (layer == nullptr) {
+    return false;
+  }
+  int pid = layer->parent_id;
+  int guard = 0;
+  while (pid != -1 && guard < 128) {
+    if (pid == ancestor_id) {
+      return true;
+    }
+    const MaterialLayer *parent = BKE_material_layer_find_by_id(stack, pid);
+    if (parent == nullptr) {
+      break;
+    }
+    pid = parent->parent_id;
+    guard++;
+  }
+  return false;
+}
+
+static Vector<MaterialLayer *> collect_subtree(MaterialLayerStack *stack, MaterialLayer *root)
+{
+  Vector<MaterialLayer *> subtree;
+  subtree.append(root);
+  if (root->type != MA_LAYER_TYPE_GROUP) {
+    return subtree;
+  }
+  for (MaterialLayer &layer : stack->layers) {
+    if (&layer != root && BKE_material_layer_is_descendant_of(stack, layer.layer_id, root->layer_id))
+    {
+      subtree.append(&layer);
+    }
+  }
+  return subtree;
+}
+
+static void insert_subtree_before(ListBaseT<MaterialLayer> &list,
+                                  Span<MaterialLayer *> subtree,
+                                  MaterialLayer *before_node)
+{
+  for (MaterialLayer *node : subtree) {
+    BLI_remlink(&list, node);
+  }
+  if (before_node != nullptr) {
+    for (MaterialLayer *node : subtree) {
+      BLI_insertlinkbefore(&list, before_node, node);
+    }
+  }
+  else {
+    for (MaterialLayer *node : subtree) {
+      BLI_addtail(&list, node);
+    }
+  }
+}
+
+static MaterialLayer *find_subtree_end_after(MaterialLayerStack *stack, MaterialLayer *root)
+{
+  MaterialLayer *cursor = root->next;
+  if (root->type != MA_LAYER_TYPE_GROUP) {
+    return cursor;
+  }
+  while (cursor != nullptr &&
+         BKE_material_layer_is_descendant_of(stack, cursor->layer_id, root->layer_id))
+  {
+    cursor = cursor->next;
+  }
+  return cursor;
+}
+
+static void unparent_direct_children(MaterialLayerStack *stack, MaterialLayer *group)
+{
+  for (MaterialLayer &layer : stack->layers) {
+    if (layer.parent_id == group->layer_id) {
+      layer.parent_id = group->parent_id;
+    }
+  }
+}
+
+static std::string make_unique_group_name(const MaterialLayerStack *stack, const char *base_name)
+{
+  auto name_exists = [&](const char *candidate) {
+    for (const MaterialLayer &layer : stack->layers) {
+      if (layer.type == MA_LAYER_TYPE_GROUP && STREQ(layer.name, candidate)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (!name_exists(base_name)) {
+    return base_name;
+  }
+
+  for (int suffix = 2; suffix < 10000; suffix++) {
+    char candidate[64];
+    SNPRINTF(candidate, "%s %d", base_name, suffix);
+    if (!name_exists(candidate)) {
+      return candidate;
+    }
+  }
+  return base_name;
+}
+
+static MaterialLayer *alloc_layer(MaterialLayerStack *stack,
+                                  eMaterialLayerType type,
+                                  const char *name)
+{
+  MaterialLayer *layer = MEM_new<MaterialLayer>(__func__);
   layer->layer_id = stack->next_layer_id++;
   layer->parent_id = -1;
   layer->type = type;
@@ -132,14 +263,23 @@ MaterialLayer *BKE_material_layer_add(Material *ma, eMaterialLayerType type, con
   layer->blend_mode = MA_RAMP_BLEND;
   layer->opacity = 1.0f;
 
-  const int new_index = stack->layers.count();
   if (name != nullptr && name[0] != '\0') {
     STRNCPY(layer->name, name);
   }
   else {
-    SNPRINTF(layer->name, "Layer %d", new_index + 1);
+    SNPRINTF(layer->name,
+             type == MA_LAYER_TYPE_GROUP ? "Group %d" : "Layer %d",
+             stack->layers.count() + 1);
   }
+  return layer;
+}
 
+MaterialLayer *BKE_material_layer_add(Material *ma, eMaterialLayerType type, const char *name)
+{
+  MaterialLayerStack *stack = BKE_material_layer_stack_ensure(ma);
+  MaterialLayer *layer = alloc_layer(stack, type, name);
+
+  const int new_index = stack->layers.count();
   BLI_addtail(&stack->layers, layer);
   stack->active_layer_index = new_index;
   return layer;
@@ -155,6 +295,11 @@ bool BKE_material_layer_remove(Material *ma, int index)
   MaterialLayer *layer = static_cast<MaterialLayer *>(BLI_findlink(&stack->layers, index));
   if (layer == nullptr) {
     return false;
+  }
+
+  /* Non-destructive: unparent direct children so deleting a group keeps its contents below. */
+  if (layer->type == MA_LAYER_TYPE_GROUP) {
+    unparent_direct_children(stack, layer);
   }
 
   BLI_remlink(&stack->layers, layer);
@@ -203,44 +348,108 @@ bool BKE_material_layer_move(Material *ma, int from_index, int to_index)
   return true;
 }
 
-MaterialLayer *BKE_material_layer_find_by_id(MaterialLayerStack *stack, int layer_id)
+bool BKE_material_layer_set_type(Material *ma, MaterialLayer *layer, eMaterialLayerType new_type)
 {
-  if (stack == nullptr || layer_id < 0) {
-    return nullptr;
+  if (ma == nullptr || ma->layer_stack == nullptr || layer == nullptr) {
+    return false;
   }
-  for (MaterialLayer &layer : stack->layers) {
-    if (layer.layer_id == layer_id) {
-      return &layer;
-    }
-  }
-  return nullptr;
-}
-
-/* -------------------------------------------------------------------- */
-/** \name Minimal 2D Flattener (Phase 1)
- * \{ */
-
-static bool is_layer_effectively_visible(MaterialLayerStack *stack, const MaterialLayer *layer)
-{
-  if ((layer->flag & MA_LAYER_VISIBLE) == 0) {
+  if (layer->type == new_type) {
     return false;
   }
 
-  int pid = layer->parent_id;
-  int guard = 0;
-  while (pid != -1 && guard < 128) {
-    const MaterialLayer *parent = BKE_material_layer_find_by_id(stack, pid);
-    if (parent == nullptr) {
+  /* Switching a group to another type keeps everything grouped under it directly below it. */
+  if (layer->type == MA_LAYER_TYPE_GROUP && new_type != MA_LAYER_TYPE_GROUP) {
+    unparent_direct_children(ma->layer_stack, layer);
+  }
+  layer->type = new_type;
+  return true;
+}
+
+bool BKE_material_layer_drop(Material *ma,
+                             int drag_layer_id,
+                             int target_layer_id,
+                             MaterialLayerDropLocation location)
+{
+  if (ma == nullptr || ma->layer_stack == nullptr || drag_layer_id == target_layer_id) {
+    return false;
+  }
+
+  MaterialLayerStack *stack = ma->layer_stack;
+  MaterialLayer *drag = BKE_material_layer_find_by_id(stack, drag_layer_id);
+  MaterialLayer *target = BKE_material_layer_find_by_id(stack, target_layer_id);
+  if (drag == nullptr || target == nullptr || drag == target) {
+    return false;
+  }
+
+  /* Cannot drop a group onto one of its own descendants. */
+  if (drag->type == MA_LAYER_TYPE_GROUP &&
+      BKE_material_layer_is_descendant_of(stack, target->layer_id, drag->layer_id))
+  {
+    return false;
+  }
+
+  Vector<MaterialLayer *> drag_subtree = collect_subtree(stack, drag);
+
+  switch (location) {
+    case MaterialLayerDropLocation::Before: {
+      drag->parent_id = target->parent_id;
+      insert_subtree_before(stack->layers, drag_subtree, target);
       break;
     }
-    if ((parent->flag & MA_LAYER_VISIBLE) == 0) {
-      return false;
+    case MaterialLayerDropLocation::After: {
+      drag->parent_id = target->parent_id;
+      MaterialLayer *insert_before = find_subtree_end_after(stack, target);
+      /* Skip any node that belongs to drag_subtree itself. */
+      while (insert_before != nullptr && drag_subtree.contains(insert_before)) {
+        insert_before = insert_before->next;
+      }
+      insert_subtree_before(stack->layers, drag_subtree, insert_before);
+      break;
     }
-    pid = parent->parent_id;
-    guard++;
+    case MaterialLayerDropLocation::Into: {
+      if (target->type == MA_LAYER_TYPE_GROUP) {
+        drag->parent_id = target->layer_id;
+        target->flag |= MA_LAYER_EXPANDED;
+        MaterialLayer *first_child = target->next;
+        while (first_child != nullptr && drag_subtree.contains(first_child)) {
+          first_child = first_child->next;
+        }
+        insert_subtree_before(stack->layers, drag_subtree, first_child);
+      }
+      else {
+        /* Dropping onto a non-group layer creates a new group containing both:
+         * target on top, dropped layer directly below it. */
+        const std::string group_name = make_unique_group_name(stack, "new group");
+        MaterialLayer *group = alloc_layer(stack, MA_LAYER_TYPE_GROUP, group_name.c_str());
+        group->parent_id = target->parent_id;
+        BLI_insertlinkbefore(&stack->layers, target, group);
+
+        target->parent_id = group->layer_id;
+        drag->parent_id = group->layer_id;
+
+        /* Ensure drag_subtree sits directly after target. */
+        MaterialLayer *after_target = target->next;
+        while (after_target != nullptr && drag_subtree.contains(after_target)) {
+          after_target = after_target->next;
+        }
+        insert_subtree_before(stack->layers, drag_subtree, after_target);
+      }
+      break;
+    }
+  }
+
+  const int new_active = BLI_findindex(&stack->layers, drag);
+  if (new_active >= 0) {
+    stack->active_layer_index = new_active;
   }
   return true;
 }
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Minimal 2D Flattener (Phase 1, Isolated Group Evaluation)
+ * \{ */
 
 static Image *ensure_output_image(Main *bmain,
                                   Image **r_image,
@@ -303,8 +512,12 @@ static bool ensure_link(bNodeTree &ntree,
   return true;
 }
 
-static bNode *ensure_named_node(
-    bNodeTree &ntree, const int node_type, const char *name, const float loc_x, const float loc_y, bool &r_changed)
+static bNode *ensure_named_node(bNodeTree &ntree,
+                                const int node_type,
+                                const char *name,
+                                const float loc_x,
+                                const float loc_y,
+                                bool &r_changed)
 {
   bNode *node = bke::node_find_node_by_name(ntree, name);
   if (node == nullptr) {
@@ -359,7 +572,8 @@ static bool ensure_shader_nodes(Main *bmain, Material *ma, MaterialLayerStack *s
     }
   }
   if (bsdf == nullptr) {
-    bsdf = ensure_named_node(*ntree, SH_NODE_BSDF_PRINCIPLED, "FoxLayerStack_BSDF", 0.0f, 0.0f, changed);
+    bsdf = ensure_named_node(
+        *ntree, SH_NODE_BSDF_PRINCIPLED, "FoxLayerStack_BSDF", 0.0f, 0.0f, changed);
     changed |= ensure_link(*ntree, *bsdf, "BSDF"_ustr, *output, "Surface"_ustr);
   }
 
@@ -409,7 +623,6 @@ static float sample_mask_value(const ImBuf *mask_ibuf, const float u, const floa
   const size_t idx = (size_t(my) * size_t(mw) + size_t(mx)) * 4;
 
   if (const float *fbuf = mask_ibuf->float_data()) {
-    /* Luminance of RGB. */
     const float lum = 0.2126f * fbuf[idx] + 0.7152f * fbuf[idx + 1] + 0.0722f * fbuf[idx + 2];
     return std::clamp(lum, 0.0f, 1.0f);
   }
@@ -421,50 +634,171 @@ static float sample_mask_value(const ImBuf *mask_ibuf, const float u, const floa
   return 1.0f;
 }
 
-struct ActiveLayerEval {
+struct ChannelSample {
+  float val[4] = {0.0f, 0.0f, 0.0f, 0.0f}; /* val[3] = accumulated alpha in [0, 1] */
+};
+
+struct LayerEvalResult {
+  ChannelSample base_color;
+  ChannelSample roughness;
+  ChannelSample metallic;
+  ChannelSample height;
+};
+
+static inline void blend_channel(ChannelSample &dst,
+                                 const float src[4],
+                                 const float fac,
+                                 const int blend_mode,
+                                 const bool clamp_rgb)
+{
+  const float f = std::clamp(fac, 0.0f, 1.0f);
+  if (f <= 0.0f) {
+    return;
+  }
+  if (dst.val[3] <= 0.0f) {
+    dst.val[0] = src[0];
+    dst.val[1] = src[1];
+    dst.val[2] = src[2];
+    dst.val[3] = f;
+  }
+  else {
+    ramp_blend(blend_mode, dst.val, f, src);
+    dst.val[3] = std::clamp(dst.val[3] + f * (1.0f - dst.val[3]), 0.0f, 1.0f);
+  }
+  if (clamp_rgb) {
+    dst.val[0] = std::clamp(dst.val[0], 0.0f, 1.0f);
+    dst.val[1] = dst.val[0];
+    dst.val[2] = dst.val[0];
+  }
+}
+
+struct EvalNode {
   const MaterialLayer *layer = nullptr;
   ImBuf *mask_ibuf = nullptr;
   void *mask_lock = nullptr;
+  /* Children ordered bottom-to-top for compositing. */
+  Vector<EvalNode *> children;
 };
 
-static inline void composite_layer_pixel(const MaterialLayer &layer,
-                                         const float fac,
-                                         float bc[4],
-                                         float rough[4],
-                                         float metal[4],
-                                         float height[4])
+static void build_eval_nodes_recursive(MaterialLayerStack *stack,
+                                       const int parent_id,
+                                       Vector<std::unique_ptr<EvalNode>> &storage,
+                                       Vector<EvalNode *> &r_out_children,
+                                       bool &r_any_mask_image,
+                                       const int depth = 0)
 {
-  if (fac <= 0.0f) {
+  if (depth > 64) {
     return;
   }
-  if (layer.flag & MA_LAYER_USE_BASE_COLOR) {
-    ramp_blend(layer.blend_mode, bc, fac, layer.base_color);
-    bc[3] = 1.0f;
+  /* Reverse order: bottom row composites first, top row composites last. */
+  for (MaterialLayer *layer = stack->layers.last(); layer != nullptr; layer = layer->prev) {
+    if (layer->parent_id != parent_id) {
+      continue;
+    }
+    if ((layer->flag & MA_LAYER_VISIBLE) == 0 || layer->opacity <= 0.0f) {
+      continue;
+    }
+
+    auto node = std::make_unique<EvalNode>();
+    node->layer = layer;
+    if ((layer->flag & MA_LAYER_USE_MASK) && layer->mask_image != nullptr) {
+      node->mask_ibuf = BKE_image_acquire_ibuf(layer->mask_image, nullptr, &node->mask_lock);
+      if (node->mask_ibuf != nullptr) {
+        r_any_mask_image = true;
+      }
+    }
+
+    EvalNode *node_ptr = node.get();
+    storage.append(std::move(node));
+
+    if (layer->type == MA_LAYER_TYPE_GROUP) {
+      build_eval_nodes_recursive(
+          stack, layer->layer_id, storage, node_ptr->children, r_any_mask_image, depth + 1);
+      if (node_ptr->children.is_empty()) {
+        continue;
+      }
+    }
+
+    r_out_children.append(node_ptr);
   }
-  if (layer.flag & MA_LAYER_USE_ROUGHNESS) {
-    const float src[4] = {layer.roughness, layer.roughness, layer.roughness, 1.0f};
-    ramp_blend(layer.blend_mode, rough, fac, src);
-    rough[0] = std::clamp(rough[0], 0.0f, 1.0f);
-    rough[1] = rough[0];
-    rough[2] = rough[0];
-    rough[3] = 1.0f;
-  }
-  if (layer.flag & MA_LAYER_USE_METALLIC) {
-    const float src[4] = {layer.metallic, layer.metallic, layer.metallic, 1.0f};
-    ramp_blend(layer.blend_mode, metal, fac, src);
-    metal[0] = std::clamp(metal[0], 0.0f, 1.0f);
-    metal[1] = metal[0];
-    metal[2] = metal[0];
-    metal[3] = 1.0f;
-  }
-  if (layer.flag & MA_LAYER_USE_HEIGHT) {
-    const float h = layer.height * 0.5f + 0.5f;
-    const float src[4] = {h, h, h, 1.0f};
-    ramp_blend(layer.blend_mode, height, fac, src);
-    height[0] = std::clamp(height[0], 0.0f, 1.0f);
-    height[1] = height[0];
-    height[2] = height[0];
-    height[3] = 1.0f;
+}
+
+static void eval_node_list(Span<EvalNode *> nodes,
+                           const bool use_mask_images,
+                           const float u,
+                           const float v,
+                           LayerEvalResult &r_dst)
+{
+  for (const EvalNode *node : nodes) {
+    const MaterialLayer &layer = *node->layer;
+
+    float mask_val = 1.0f;
+    if (layer.flag & MA_LAYER_USE_MASK) {
+      if (use_mask_images && node->mask_ibuf != nullptr) {
+        mask_val = sample_mask_value(node->mask_ibuf, u, v);
+      }
+      if (layer.flag & MA_LAYER_MASK_INVERT) {
+        mask_val = 1.0f - mask_val;
+      }
+    }
+
+    const float fac = layer.opacity * mask_val;
+    if (fac <= 0.0f) {
+      continue;
+    }
+
+    if (layer.type == MA_LAYER_TYPE_GROUP) {
+      /* Evaluate group isolated starting from transparent (alpha = 0 per channel). */
+      LayerEvalResult group_res;
+      eval_node_list(node->children, use_mask_images, u, v, group_res);
+
+      if (group_res.base_color.val[3] > 0.0f) {
+        blend_channel(r_dst.base_color,
+                      group_res.base_color.val,
+                      fac * group_res.base_color.val[3],
+                      layer.blend_mode,
+                      false);
+      }
+      if (group_res.roughness.val[3] > 0.0f) {
+        blend_channel(r_dst.roughness,
+                      group_res.roughness.val,
+                      fac * group_res.roughness.val[3],
+                      layer.blend_mode,
+                      true);
+      }
+      if (group_res.metallic.val[3] > 0.0f) {
+        blend_channel(r_dst.metallic,
+                      group_res.metallic.val,
+                      fac * group_res.metallic.val[3],
+                      layer.blend_mode,
+                      true);
+      }
+      if (group_res.height.val[3] > 0.0f) {
+        blend_channel(r_dst.height,
+                      group_res.height.val,
+                      fac * group_res.height.val[3],
+                      layer.blend_mode,
+                      true);
+      }
+    }
+    else {
+      if (layer.flag & MA_LAYER_USE_BASE_COLOR) {
+        blend_channel(r_dst.base_color, layer.base_color, fac, layer.blend_mode, false);
+      }
+      if (layer.flag & MA_LAYER_USE_ROUGHNESS) {
+        const float src[4] = {layer.roughness, layer.roughness, layer.roughness, 1.0f};
+        blend_channel(r_dst.roughness, src, fac, layer.blend_mode, true);
+      }
+      if (layer.flag & MA_LAYER_USE_METALLIC) {
+        const float src[4] = {layer.metallic, layer.metallic, layer.metallic, 1.0f};
+        blend_channel(r_dst.metallic, src, fac, layer.blend_mode, true);
+      }
+      if (layer.flag & MA_LAYER_USE_HEIGHT) {
+        const float h = layer.height * 0.5f + 0.5f;
+        const float src[4] = {h, h, h, 1.0f};
+        blend_channel(r_dst.height, src, fac, layer.blend_mode, true);
+      }
+    }
   }
 }
 
@@ -485,7 +819,7 @@ static void fill_image_solid(Image *ima, const float color[4])
       dst[off + 0] = color[0];
       dst[off + 1] = color[1];
       dst[off + 2] = color[2];
-      dst[off + 3] = color[3];
+      dst[off + 3] = 1.0f;
     }
     IMB_mark_dirty(ibuf);
     IMB_partial_update_mark_full(ibuf);
@@ -521,47 +855,28 @@ bool BKE_material_layer_stack_flatten(Main *bmain, Material *ma)
 
   const bool changed_tree = ensure_shader_nodes(bmain, ma, stack);
 
-  /* Gather active layers bottom-to-top (reverse list order so row 0 is on top). */
-  Vector<ActiveLayerEval> active_layers;
+  Vector<std::unique_ptr<EvalNode>> node_storage;
+  Vector<EvalNode *> root_nodes;
   bool any_mask_image = false;
+  build_eval_nodes_recursive(stack, -1, node_storage, root_nodes, any_mask_image);
 
-  for (MaterialLayer *layer = stack->layers.last(); layer != nullptr; layer = layer->prev) {
-    if (layer->type == MA_LAYER_TYPE_GROUP || layer->opacity <= 0.0f) {
-      continue;
-    }
-    if (!is_layer_effectively_visible(stack, layer)) {
-      continue;
-    }
-
-    ActiveLayerEval eval;
-    eval.layer = layer;
-    if ((layer->flag & MA_LAYER_USE_MASK) && layer->mask_image != nullptr) {
-      eval.mask_ibuf = BKE_image_acquire_ibuf(layer->mask_image, nullptr, &eval.mask_lock);
-      if (eval.mask_ibuf != nullptr) {
-        any_mask_image = true;
-      }
-    }
-    active_layers.append(eval);
-  }
+  auto init_defaults = [&]() {
+    LayerEvalResult r;
+    std::copy_n(default_bc, 4, r.base_color.val);
+    std::copy_n(default_rough, 4, r.roughness.val);
+    std::copy_n(default_metal, 4, r.metallic.val);
+    std::copy_n(default_height, 4, r.height.val);
+    return r;
+  };
 
   if (!any_mask_image) {
-    /* Fast path: evaluate a single pixel and fill all 4 output textures. */
-    float bc[4] = {default_bc[0], default_bc[1], default_bc[2], 1.0f};
-    float rough[4] = {default_rough[0], default_rough[1], default_rough[2], 1.0f};
-    float metal[4] = {default_metal[0], default_metal[1], default_metal[2], 1.0f};
-    float height[4] = {default_height[0], default_height[1], default_height[2], 1.0f};
+    LayerEvalResult result = init_defaults();
+    eval_node_list(root_nodes, false, 0.0f, 0.0f, result);
 
-    for (const ActiveLayerEval &eval : active_layers) {
-      const float mask_val = (eval.layer->flag & MA_LAYER_USE_MASK) ?
-                                 ((eval.layer->flag & MA_LAYER_MASK_INVERT) ? 0.0f : 1.0f) :
-                                 1.0f;
-      composite_layer_pixel(*eval.layer, eval.layer->opacity * mask_val, bc, rough, metal, height);
-    }
-
-    fill_image_solid(stack->out_base_color, bc);
-    fill_image_solid(stack->out_roughness, rough);
-    fill_image_solid(stack->out_metallic, metal);
-    fill_image_solid(stack->out_height, height);
+    fill_image_solid(stack->out_base_color, result.base_color.val);
+    fill_image_solid(stack->out_roughness, result.roughness.val);
+    fill_image_solid(stack->out_metallic, result.metallic.val);
+    fill_image_solid(stack->out_height, result.height.val);
   }
   else {
     void *lock_bc = nullptr, *lock_r = nullptr, *lock_m = nullptr, *lock_h = nullptr;
@@ -585,44 +900,28 @@ bool BKE_material_layer_stack_flatten(Main *bmain, Material *ma)
           for (int x = 0; x < res; x++) {
             const float u = (float(x) + 0.5f) * inv_w;
 
-            float bc[4] = {default_bc[0], default_bc[1], default_bc[2], 1.0f};
-            float rough[4] = {default_rough[0], default_rough[1], default_rough[2], 1.0f};
-            float metal[4] = {default_metal[0], default_metal[1], default_metal[2], 1.0f};
-            float height[4] = {default_height[0], default_height[1], default_height[2], 1.0f};
-
-            for (const ActiveLayerEval &eval : active_layers) {
-              float mask_val = 1.0f;
-              if (eval.layer->flag & MA_LAYER_USE_MASK) {
-                if (eval.mask_ibuf != nullptr) {
-                  mask_val = sample_mask_value(eval.mask_ibuf, u, v);
-                }
-                if (eval.layer->flag & MA_LAYER_MASK_INVERT) {
-                  mask_val = 1.0f - mask_val;
-                }
-              }
-              composite_layer_pixel(
-                  *eval.layer, eval.layer->opacity * mask_val, bc, rough, metal, height);
-            }
+            LayerEvalResult result = init_defaults();
+            eval_node_list(root_nodes, true, u, v, result);
 
             const size_t off = (size_t(y) * size_t(res) + size_t(x)) * 4;
-            dst_bc[off + 0] = bc[0];
-            dst_bc[off + 1] = bc[1];
-            dst_bc[off + 2] = bc[2];
+            dst_bc[off + 0] = result.base_color.val[0];
+            dst_bc[off + 1] = result.base_color.val[1];
+            dst_bc[off + 2] = result.base_color.val[2];
             dst_bc[off + 3] = 1.0f;
 
-            dst_r[off + 0] = rough[0];
-            dst_r[off + 1] = rough[1];
-            dst_r[off + 2] = rough[2];
+            dst_r[off + 0] = result.roughness.val[0];
+            dst_r[off + 1] = result.roughness.val[1];
+            dst_r[off + 2] = result.roughness.val[2];
             dst_r[off + 3] = 1.0f;
 
-            dst_m[off + 0] = metal[0];
-            dst_m[off + 1] = metal[1];
-            dst_m[off + 2] = metal[2];
+            dst_m[off + 0] = result.metallic.val[0];
+            dst_m[off + 1] = result.metallic.val[1];
+            dst_m[off + 2] = result.metallic.val[2];
             dst_m[off + 3] = 1.0f;
 
-            dst_h[off + 0] = height[0];
-            dst_h[off + 1] = height[1];
-            dst_h[off + 2] = height[2];
+            dst_h[off + 0] = result.height.val[0];
+            dst_h[off + 1] = result.height.val[1];
+            dst_h[off + 2] = result.height.val[2];
             dst_h[off + 3] = 1.0f;
           }
         }
@@ -649,9 +948,9 @@ bool BKE_material_layer_stack_flatten(Main *bmain, Material *ma)
     BKE_image_free_gpu_texture_caches(stack->out_height);
   }
 
-  for (ActiveLayerEval &eval : active_layers) {
-    if (eval.mask_ibuf != nullptr) {
-      BKE_image_release_ibuf(eval.layer->mask_image, eval.mask_ibuf, eval.mask_lock);
+  for (std::unique_ptr<EvalNode> &node : node_storage) {
+    if (node->mask_ibuf != nullptr) {
+      BKE_image_release_ibuf(node->layer->mask_image, node->mask_ibuf, node->mask_lock);
     }
   }
 

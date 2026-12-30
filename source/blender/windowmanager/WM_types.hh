@@ -128,6 +128,7 @@ struct bContextStore;
 struct DynamicOverride;
 struct DynamicOverrideRule;
 struct GreasePencil;
+struct Material;
 struct GreasePencilLayerTreeNode;
 struct ReportList;
 struct wmDrag;
@@ -1321,6 +1322,7 @@ enum eWM_DragDataType : int8_t {
   WM_DRAG_BONE_COLLECTION,
   WM_DRAG_SHAPE_KEY,
   WM_DRAG_DYNAMIC_OVERRIDE_RULE,
+  WM_DRAG_MATERIAL_LAYER,
 };
 
 enum eWM_DragFlags {
@@ -1379,6 +1381,11 @@ struct wmDragPath {
 struct wmDragGreasePencilLayer {
   GreasePencil *grease_pencil;
   GreasePencilLayerTreeNode *node;
+};
+
+struct wmDragMaterialLayer {
+  Material *material;
+  int layer_id;
 };
 
 struct wmDragDynamicOverrideRule {

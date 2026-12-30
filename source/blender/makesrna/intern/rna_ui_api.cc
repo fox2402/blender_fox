@@ -2781,6 +2781,9 @@ void RNA_api_ui_layout(rna::StructBuilder srna)
                            "template_grease_pencil_layer_tree");
   func.description("View of the active Grease Pencil layer tree").use_context();
 
+  func = srna.add_function("template_material_layer_tree", "template_material_layer_tree");
+  func.description("View of the active Material's texture layer tree").use_context();
+
   func = srna.add_function("template_node_tree_interface", "template_tree_interface");
   func.description("Show a node tree interface").use_context();
   func.add_pointer("interface")

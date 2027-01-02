@@ -41,6 +41,10 @@ enum class MaterialLayerDropLocation : int {
 MaterialLayer *BKE_material_layer_add(Material *ma, eMaterialLayerType type, const char *name);
 bool BKE_material_layer_remove(Material *ma, int index);
 bool BKE_material_layer_move(Material *ma, int from_index, int to_index);
+bool BKE_material_layer_can_move_step(MaterialLayerStack *stack, int index, int direction);
+bool BKE_material_layer_move_step(Material *ma, int index, int direction);
+bool BKE_material_layer_can_move_out(MaterialLayerStack *stack, int index);
+bool BKE_material_layer_move_out(Material *ma, int index);
 bool BKE_material_layer_set_type(Material *ma, MaterialLayer *layer, eMaterialLayerType new_type);
 bool BKE_material_layer_is_descendant_of(MaterialLayerStack *stack, int layer_id, int ancestor_id);
 bool BKE_material_layer_drop(Material *ma,

@@ -257,6 +257,43 @@ static void rna_MaterialLayerStack_layers_move(
   }
 }
 
+static bool rna_MaterialLayerStack_layers_can_move_step(ID *self_id, int index, int direction)
+{
+  Material *ma = id_cast<Material *>(self_id);
+  return BKE_material_layer_can_move_step(ma->layer_stack, index, direction);
+}
+
+static bool rna_MaterialLayerStack_layers_move_step(
+    ID *self_id, Main *bmain, int index, int direction)
+{
+  Material *ma = id_cast<Material *>(self_id);
+  if (BKE_material_layer_move_step(ma, index, direction)) {
+    const bool changed_tree = BKE_material_layer_stack_flatten(bmain, ma);
+    DEG_id_tag_update(&ma->id, ID_RECALC_SHADING);
+    WM_main_add_notifier(NC_MATERIAL | (changed_tree ? ND_SHADING_LINKS : ND_SHADING), ma);
+    return true;
+  }
+  return false;
+}
+
+static bool rna_MaterialLayerStack_layers_can_move_out(ID *self_id, int index)
+{
+  Material *ma = id_cast<Material *>(self_id);
+  return BKE_material_layer_can_move_out(ma->layer_stack, index);
+}
+
+static bool rna_MaterialLayerStack_layers_move_out(ID *self_id, Main *bmain, int index)
+{
+  Material *ma = id_cast<Material *>(self_id);
+  if (BKE_material_layer_move_out(ma, index)) {
+    const bool changed_tree = BKE_material_layer_stack_flatten(bmain, ma);
+    DEG_id_tag_update(&ma->id, ID_RECALC_SHADING);
+    WM_main_add_notifier(NC_MATERIAL | (changed_tree ? ND_SHADING_LINKS : ND_SHADING), ma);
+    return true;
+  }
+  return false;
+}
+
 static void rna_Material_draw_update(Main * /*bmain*/, Scene * /*scene*/, PointerRNA *ptr)
 {
   Material *ma = id_cast<Material *>(ptr->owner_id);
@@ -1344,6 +1381,28 @@ static void rna_def_material_layer_stack_layers(BlenderRNA *brna,
   func.use_self_id().use_main().no_self();
   func.add_int("from_index").range(0, INT_MAX).label("From Index").required();
   func.add_int("to_index").range(0, INT_MAX).label("To Index").required();
+
+  func = srna.add_function("can_move_step", "rna_MaterialLayerStack_layers_can_move_step");
+  func.use_self_id().no_self();
+  func.add_int("index").range(0, INT_MAX).label("Index").required();
+  func.add_int("direction").range(-1, 1).label("Direction").required();
+  func.add_bool("result").label("Can Move").function_return();
+
+  func = srna.add_function("move_step", "rna_MaterialLayerStack_layers_move_step");
+  func.use_self_id().use_main().no_self();
+  func.add_int("index").range(0, INT_MAX).label("Index").required();
+  func.add_int("direction").range(-1, 1).label("Direction").required();
+  func.add_bool("result").label("Moved").function_return();
+
+  func = srna.add_function("can_move_out", "rna_MaterialLayerStack_layers_can_move_out");
+  func.use_self_id().no_self();
+  func.add_int("index").range(0, INT_MAX).label("Index").required();
+  func.add_bool("result").label("Can Move Out").function_return();
+
+  func = srna.add_function("move_out", "rna_MaterialLayerStack_layers_move_out");
+  func.use_self_id().use_main().no_self();
+  func.add_int("index").range(0, INT_MAX).label("Index").required();
+  func.add_bool("result").label("Moved").function_return();
 }
 
 static void rna_def_material_layer_stack(BlenderRNA *brna)

@@ -521,18 +521,28 @@ class MATERIAL_OT_texture_layer_move(Operator):
         if not stack:
             return {'CANCELLED'}
 
-        layers = stack.layers
         idx = stack.active_layer_index
+        direction = -1 if self.direction == 'UP' else 1
+        if stack.layers.move_step(idx, direction):
+            return {'FINISHED'}
+        return {'CANCELLED'}
 
-        if self.direction == 'UP' and idx > 0:
-            new_idx = idx - 1
-        elif self.direction == 'DOWN' and idx < len(layers) - 1:
-            new_idx = idx + 1
-        else:
+
+class MATERIAL_OT_texture_layer_move_out(Operator):
+    bl_idname = "material.texture_layer_move_out"
+    bl_label = "Move Texture Layer Out of Group"
+    bl_description = "Move the active layer up one group level, placed directly below its former group"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        mat = context.material
+        stack = mat.layer_stack if mat else None
+        if not stack:
             return {'CANCELLED'}
 
-        layers.move(idx, new_idx)
-        return {'FINISHED'}
+        if stack.layers.move_out(stack.active_layer_index):
+            return {'FINISHED'}
+        return {'CANCELLED'}
 
 
 class MATERIAL_OT_texture_layer_add(Operator):
@@ -609,12 +619,17 @@ class MATERIAL_PT_texture_layers(MaterialButtonsPanel, Panel):
             col.separator()
 
             up = col.row(align=True)
-            up.enabled = idx > 0
+            up.enabled = stack.layers.can_move_step(idx, -1)
             up.operator("material.texture_layer_move", icon='TRIA_UP', text="").direction = 'UP'
 
             down = col.row(align=True)
-            down.enabled = idx < len(stack.layers) - 1
+            down.enabled = stack.layers.can_move_step(idx, 1)
             down.operator("material.texture_layer_move", icon='TRIA_DOWN', text="").direction = 'DOWN'
+
+            col.separator()
+            out = col.row(align=True)
+            out.enabled = stack.layers.can_move_out(idx)
+            out.operator("material.texture_layer_move_out", icon='TRIA_LEFT', text="")
 
         idx = stack.active_layer_index
         if 0 <= idx < len(stack.layers):
@@ -668,6 +683,7 @@ classes = (
     # FOX register
     MATERIAL_UL_texture_layers,
     MATERIAL_OT_texture_layer_move,
+    MATERIAL_OT_texture_layer_move_out,
     MATERIAL_OT_texture_layer_add,
     MATERIAL_OT_texture_layer_remove,
     MATERIAL_PT_texture_layers,

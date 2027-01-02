@@ -348,6 +348,98 @@ bool BKE_material_layer_move(Material *ma, int from_index, int to_index)
   return true;
 }
 
+static MaterialLayer *find_adjacent_sibling(MaterialLayerStack *stack,
+                                            MaterialLayer *layer,
+                                            const int direction)
+{
+  if (stack == nullptr || layer == nullptr || direction == 0) {
+    return nullptr;
+  }
+
+  if (direction < 0) {
+    for (MaterialLayer *cursor = layer->prev; cursor != nullptr; cursor = cursor->prev) {
+      if (cursor->parent_id == layer->parent_id) {
+        return cursor;
+      }
+      if (layer->parent_id != -1 && cursor->layer_id == layer->parent_id) {
+        return nullptr;
+      }
+    }
+    return nullptr;
+  }
+
+  for (MaterialLayer *cursor = find_subtree_end_after(stack, layer); cursor != nullptr;
+       cursor = cursor->next)
+  {
+    if (cursor->parent_id == layer->parent_id) {
+      return cursor;
+    }
+    if (layer->parent_id != -1 &&
+        !BKE_material_layer_is_descendant_of(stack, cursor->layer_id, layer->parent_id))
+    {
+      return nullptr;
+    }
+  }
+  return nullptr;
+}
+
+bool BKE_material_layer_can_move_step(MaterialLayerStack *stack, int index, int direction)
+{
+  if (stack == nullptr || direction == 0) {
+    return false;
+  }
+  MaterialLayer *layer = static_cast<MaterialLayer *>(BLI_findlink(&stack->layers, index));
+  return find_adjacent_sibling(stack, layer, direction) != nullptr;
+}
+
+bool BKE_material_layer_move_step(Material *ma, int index, int direction)
+{
+  if (ma == nullptr || ma->layer_stack == nullptr || direction == 0) {
+    return false;
+  }
+  MaterialLayerStack *stack = ma->layer_stack;
+  MaterialLayer *layer = static_cast<MaterialLayer *>(BLI_findlink(&stack->layers, index));
+  MaterialLayer *sibling = find_adjacent_sibling(stack, layer, direction);
+  if (sibling == nullptr) {
+    return false;
+  }
+
+  const MaterialLayerDropLocation loc = (direction < 0) ? MaterialLayerDropLocation::Before :
+                                                          MaterialLayerDropLocation::After;
+  return BKE_material_layer_drop(ma, layer->layer_id, sibling->layer_id, loc);
+}
+
+bool BKE_material_layer_can_move_out(MaterialLayerStack *stack, int index)
+{
+  if (stack == nullptr) {
+    return false;
+  }
+  const MaterialLayer *layer = static_cast<const MaterialLayer *>(
+      BLI_findlink(&stack->layers, index));
+  if (layer == nullptr || layer->parent_id == -1) {
+    return false;
+  }
+  return BKE_material_layer_find_by_id(stack, layer->parent_id) != nullptr;
+}
+
+bool BKE_material_layer_move_out(Material *ma, int index)
+{
+  if (ma == nullptr || ma->layer_stack == nullptr) {
+    return false;
+  }
+  MaterialLayerStack *stack = ma->layer_stack;
+  MaterialLayer *layer = static_cast<MaterialLayer *>(BLI_findlink(&stack->layers, index));
+  if (layer == nullptr || layer->parent_id == -1) {
+    return false;
+  }
+  MaterialLayer *parent = BKE_material_layer_find_by_id(stack, layer->parent_id);
+  if (parent == nullptr) {
+    return false;
+  }
+  /* Move directly below the parent group, inheriting the parent group's own parent. */
+  return BKE_material_layer_drop(ma, layer->layer_id, parent->layer_id, MaterialLayerDropLocation::After);
+}
+
 bool BKE_material_layer_set_type(Material *ma, MaterialLayer *layer, eMaterialLayerType new_type)
 {
   if (ma == nullptr || ma->layer_stack == nullptr || layer == nullptr) {
@@ -397,8 +489,10 @@ bool BKE_material_layer_drop(Material *ma,
       break;
     }
     case MaterialLayerDropLocation::After: {
-      drag->parent_id = target->parent_id;
+      /* Compute the end of target's subtree BEFORE changing drag->parent_id, otherwise drag
+       * stops the scan early when moving out of target itself. */
       MaterialLayer *insert_before = find_subtree_end_after(stack, target);
+      drag->parent_id = target->parent_id;
       /* Skip any node that belongs to drag_subtree itself. */
       while (insert_before != nullptr && drag_subtree.contains(insert_before)) {
         insert_before = insert_before->next;

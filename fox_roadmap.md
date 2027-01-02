@@ -13,8 +13,8 @@ To avoid fighting EEVEE's shader compilation, sampler limits (`GPU_max_textures(
 
 ## Current Status
 
-- **Phase 1 is mostly complete:** C++ DNA/BKE/RNA layer stack, `.blend` save/load, isolated recursive group evaluation, per-layer masks, minimal CPU 2D flattener wired to a fixed `Principled BSDF` node setup, and a native `ui::AbstractTreeView` with nested groups, two-line rows, embossed opacity slider, drag-and-drop, subtree-aware `▲`/`▼` arrows, and a Move Out of Group (`◄`) button (`494beab5b8c`).
-- **Still open in Phase 1:** Additional channels (`Normal`, `Emission`, `Opacity`), full multi-item mask stacks, and tile `gen_x`/`gen_y` sync + auto-reflatten on `.blend` reopen. *(Texture Paint sidebar UI deferred for now.)*
+- **Phase 1 is mostly complete:** C++ DNA/BKE/RNA layer stack, `.blend` save/load with auto-reflatten on open *(uncommitted)*, isolated recursive group evaluation, per-layer masks, minimal CPU 2D flattener wired to a fixed `Principled BSDF` node setup, and a native `ui::AbstractTreeView` with nested groups, two-line rows, embossed opacity slider, drag-and-drop, subtree-aware `▲`/`▼` arrows, and a Move Out of Group (`◄`) button (`494beab5b8c`).
+- **Still open in Phase 1:** Additional channels (`Normal`, `Emission`, `Opacity`) and full multi-item mask stacks. *(Texture Paint sidebar UI deferred for now.)*
 - **Next major milestone:** **Phase 2 — 2D UV-Space GPU Compositor & Stack Caching** (replaces the slow single-threaded CPU flattener and full `free_gpu_texture_caches` uploads).
 
 ---
@@ -31,10 +31,10 @@ To avoid fighting EEVEE's shader compilation, sampler limits (`GPU_max_textures(
 - [x] **UI (Material Properties):** Added `MATERIAL_PT_texture_layers` in `properties_material.py` with selected-layer channel & mask controls, backed by the native C++ `ui::AbstractTreeView` (`interface_template_material_layer_tree.cc`) supporting nested collapsible groups, two-line rows (name + `blend_mode` & `opacity` slider), mask badge, visibility toggle, rename, delete, undo pushes, and `ReorderAndInsert` drag-and-drop.
 - [x] **Minimal 2D Flattener:** Implemented CPU `BKE_material_layer_stack_flatten()` with reverse-order (top-row-on-top) isolated recursive group evaluation using per-channel alpha, per-layer mask sampling/inversion, all 19 `MA_RAMP_*` blend modes via `ramp_blend()`, solid-fill fast path, and one-time `FoxLayerStack_*` `Image Texture` + `Bump` → `Principled BSDF` node wiring.
 - [x] **Subtree-Aware Arrow Moves & Unparent Button:** `▲`/`▼` buttons move entire group subtrees past adjacent siblings and respect group boundaries (`BKE_material_layer_move_step` / `can_move_step`); `◄` button (`BKE_material_layer_move_out` / `can_move_out`) moves the selected layer or group subtree up one level directly below its former group and greys out at root level. Also fixed `BKE_material_layer_drop()` `After` subtree-end scan order and `EmbossType::Emboss` on the row opacity slider.
+- [x] **Resize Sync & Auto-Reflatten on `.blend` Open *(uncommitted)*:** `ensure_output_image()` syncs `ImageTile::gen_x`/`gen_y` on resize, and `wm_files.cc` runs `BKE_material_layer_stacks_flatten_all(bmain)` after `.blend` load (before `BKE_CB_EVT_LOAD_POST` / depsgraph eval).
 - [ ] **Remaining Phase 1 Polish:**
   - *(Deferred)* Mirror the Texture Layers panel in the Texture Paint sidebar (`space_view3d_toolbar.py`).
   - Expand channels (`Normal`, `Emission`, `Opacity`) and upgrade per-layer mask image into a mask stack (`MaterialLayerMask`).
-  - Sync `ImageTile::gen_x`/`gen_y` on resolution resize and auto-reflatten generated `out_*` caches on `.blend` reopen.
 
 **Relevant Codebase Paths:**
 - `source/blender/makesdna/DNA_material_types.h`
@@ -48,6 +48,7 @@ To avoid fighting EEVEE's shader compilation, sampler limits (`GPU_max_textures(
 - `source/blender/editors/include/UI_interface_c.hh`
 - `source/blender/windowmanager/WM_types.hh`
 - `source/blender/windowmanager/intern/wm_dragdrop.cc`
+- `source/blender/windowmanager/intern/wm_files.cc`
 - `scripts/startup/bl_ui/properties_material.py`
 - `scripts/startup/bl_ui/space_view3d_toolbar.py`
 
@@ -60,6 +61,7 @@ To avoid fighting EEVEE's shader compilation, sampler limits (`GPU_max_textures(
 - `bfb5b5dcf5e` — minimal CPU 2D flattener wired to `Principled BSDF`
 - `7ce0b5ec370` — `AbstractTreeView` drag-and-drop, isolated groups, `"new group"` naming, two-line rows
 - `494beab5b8c` — subtree-aware `▲`/`▼` moves, Move Out of Group (`◄`) button, drop `After` ordering fix, row opacity slider emboss fix
+- `481d816b9e5` — updated roadmap progress
 
 ---
 

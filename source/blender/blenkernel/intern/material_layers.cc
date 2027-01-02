@@ -29,6 +29,7 @@
 #include "BKE_image_gpu.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_lib_query.hh"
+#include "BKE_main.hh"
 #include "BKE_material.hh"
 #include "BKE_material_layers.hh"
 #include "BKE_node.hh"
@@ -574,8 +575,10 @@ static Image *ensure_output_image(Main *bmain,
   BKE_image_release_ibuf(ima, ibuf, nullptr);
 
   if (need_resize) {
-    ima->gen_x = resolution;
-    ima->gen_y = resolution;
+    if (ImageTile *tile = ima->tiles.first()) {
+      tile->gen_x = resolution;
+      tile->gen_y = resolution;
+    }
     BKE_image_scale(ima, resolution, resolution, nullptr);
     BKE_image_free_gpu_texture_caches(ima);
   }
@@ -1049,6 +1052,18 @@ bool BKE_material_layer_stack_flatten(Main *bmain, Material *ma)
   }
 
   return changed_tree;
+}
+
+void BKE_material_layer_stacks_flatten_all(Main *bmain)
+{
+  if (bmain == nullptr) {
+    return;
+  }
+  for (Material &ma : bmain->materials) {
+    if (ma.layer_stack != nullptr) {
+      BKE_material_layer_stack_flatten(bmain, &ma);
+    }
+  }
 }
 
 /** \} */

@@ -60,5 +60,6 @@ MaterialLayer *BKE_material_layer_find_by_id(MaterialLayerStack *stack, int laye
  * \return true if the shader node tree topology was created or relinked.
  */
 bool BKE_material_layer_stack_flatten(Main *bmain, Material *ma);
+void BKE_material_layer_stacks_flatten_all(Main *bmain);
 
 }  // namespace blender
